@@ -1,0 +1,13 @@
+# Output of the workflow / dump command, if run inside this repo.
+# Anchored to root so the bundled sample under examples/ is still tracked.
+/maintainability-review.md
+/workflow-dump-*/
+
+# OS / editor cruft
+.DS_Store
+Thumbs.db
+*.bak
+
+# Python
+__pycache__/
+*.pyc
