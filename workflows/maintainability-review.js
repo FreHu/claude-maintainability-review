@@ -103,9 +103,25 @@ const PROFILE_SCHEMA = {
         gateLocation: { type: 'string', description: 'where the automated gate that protects the DEPLOYED artifact sits: edit->main | main->release | tag/release | deploy-step | none' },
         deployTarget: { type: 'string', description: 'what the gated path deploys to: prod | test/staging | none' },
         gateBlocksDeploy: { type: 'boolean', description: 'does a failing check actually stop the deploy at that gate location?' },
-        confidence: { type: 'string', enum: ['high', 'medium', 'low'], description: 'low if inferred from CI files alone with no caller-declared model' }
+        confidence: { type: 'string', enum: ['high', 'medium', 'low'], description: 'low if inferred from CI files alone with no caller-declared model' },
+        artifactEgress: {
+          type: 'array',
+          description: 'EVERY channel a build artifact can reach users/consumers through — not just the primary one. The same artifact often has MORE THAN ONE door with DIFFERENT locks: a VS Code extension VSIX published to the marketplace (often behind a manual approval/environment) AND the same VSIX attached to a GitHub release (often fires on any tag push that merely passes tests). Likewise npm/PyPI publish, a pushed container image, binaries on a release page. Supply-chain risk is the WEAKEST-gated path, not the best-gated one — enumerate them all.',
+          items: {
+            type: 'object',
+            properties: {
+              artifact: { type: 'string', description: 'what ships (e.g. VSIX, npm package, docker image, deployed service)' },
+              channel: { type: 'string', description: 'where it lands (e.g. VS Code marketplace, GitHub release, npm registry, ghcr, prod deploy)' },
+              trigger: { type: 'string', description: 'what fires this publish (e.g. manual approval/environment, tag push passing tests, merge to main, schedule)' },
+              authorization: { type: 'string', enum: ['manual-approval', 'protected-environment', 'restricted-secret', 'ci-check-only', 'none'], description: 'the control on WHO can cause a publish through this channel — distinct from whether the code is correct' },
+              gatesQuality: { type: 'boolean', description: 'do tests/type checks block a BROKEN artifact on this specific path?' }
+            },
+            required: ['artifact', 'channel', 'trigger', 'authorization']
+          }
+        },
+        weakestEgress: { type: 'string', description: 'the least-controlled artifact egress path — name the channel and why it is the weak link (e.g. "GitHub release: fires on any tag push passing tests; no approval gate, unlike the marketplace publish")' }
       },
-      required: ['mainBranchRole', 'releaseFlow', 'gateLocation', 'gateBlocksDeploy']
+      required: ['mainBranchRole', 'releaseFlow', 'gateLocation', 'gateBlocksDeploy', 'artifactEgress']
     },
     hooks: {
       type: 'object',
@@ -154,6 +170,7 @@ Read, do not guess:
 - Linter/formatter/type-checker configs and their STRICTNESS (tsconfig/jsconfig checkJs, eslint presence, nullable settings, disabled rules). Note custom/architectural rules.
 - CI config (.github/workflows, azure-pipelines.yml, .gitlab-ci.yml): which steps GATE a merge/deploy vs run-but-cannot-fail (continueOnError / allow_failure / "|| true"). Whether it deploys and whether the deploy is gated.
 - RELEASE TOPOLOGY (do NOT assume trunk-based "protect main"): work out how code actually reaches a deployed artifact and WHERE the gate sits. Look at CI trigger branches (which branch/tag do build+deploy pipelines fire on?), branch names (release/*, env branches, tags), and any caller-declared release model in the context block (treat that as authoritative). Decide: is main itself the deploy source, or an integration branch feeding a downstream release branch/tag? Where is the gate that protects the deployed artifact (edit->main, main->release, tag/release, deploy-step, or none)? Does a failing check actually block that deploy? What does it deploy to (prod/test)? Set release.confidence=low if you inferred this from CI files alone with no declared model.${RELEASE_MODEL ? '' : '\n  (No release model was declared by the caller — infer it and mark confidence honestly.)'}
+- ARTIFACT EGRESS (supply-chain surface — fill release.artifactEgress): enumerate EVERY channel a build artifact can reach users through, not just the primary one. The general failure is a publish step fired by an event WEAKER than the review the project assumes gates releases (e.g. publish on tag push, when a tag push isn't a reviewed action). It shows up wherever one artifact has more than one door with different locks: npm/PyPI publish from a tag-triggered workflow with no approval; a container image pushed on tag/main; release binaries attached by goreleaser; or a VS Code extension VSIX on the marketplace behind an approval while the same VSIX is also attached to a tag-triggered GitHub release. For EACH path: the artifact, the channel, what TRIGGERS the publish, and the AUTHORIZATION control (manual approval / protected environment / restricted secret / CI-check-only / none) — this is WHO can cause a publish, separate from whether the code is correct. Read the workflow trigger blocks (\`on: push: tags\`, \`release\`, \`workflow_dispatch\`, \`environment:\` gates) and any \`environment\`/secret protections. Then set weakestEgress to the LEAST-controlled door: supply-chain risk is the weakest path, not the best-gated one.
 - Git hooks: .husky/, simple-git-hooks/lint-staged, pre-commit framework, non-sample .git/hooks. Report pre-commit and pre-push separately, PER UNIT if they differ.
 - Boundaries: identify every place data crosses a type/language gap between units (e.g. a C# controller returns JSON that a JS frontend consumes; SignalR; a message queue). For each, state the medium and whether types are SHARED/GENERATED across it or hand-mirrored on each side. This is the highest-risk maintainability surface — be thorough.
 - Nav aids: CLAUDE.md/AGENTS.md (record path), README, docs/ dir, .codegraph/.
@@ -206,6 +223,28 @@ const GATING_SCHEMA = {
     gateBeforeRelease: { type: 'boolean', description: 'THE load-bearing fact, calibrated to the release model: is there ANY automated check that blocks broken code from reaching the DEPLOYED artifact (wherever the real gate sits — edit->main, main->release, tag, or deploy-step)?' },
     gateBetweenEditAndMain: { type: 'boolean', description: 'SECONDARY: is main itself protected from a bad direct push/merge? (For an integration-branch model a "no" here is "not great to break", not a release risk — do not treat it as the load-bearing gate.)' },
     gateLocation: { type: 'string', description: 'where the effective release gate sits: edit->main | main->release | tag/release | deploy-step | none' },
+    egressIntegrity: {
+      type: 'object',
+      description: 'RELEASE-INTEGRITY / supply-chain view, DISTINCT from the correctness gate: of every channel by which the artifact reaches users, is the LEAST-controlled one gated against an UNAUTHORIZED or UNREVIEWED publish? Not "does CI catch bugs" but "can someone ship an artifact through a side door that bypasses the intended approval?"',
+      properties: {
+        paths: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              channel: { type: 'string' },
+              trigger: { type: 'string' },
+              authorization: { type: 'string', enum: ['manual-approval', 'protected-environment', 'restricted-secret', 'ci-check-only', 'none'] },
+              gatesQuality: { type: 'boolean', description: 'do tests/type checks block a broken artifact on THIS path?' },
+              evidence: { type: 'string', description: 'workflow file:line of the trigger + any environment/approval protection' }
+            },
+            required: ['channel', 'trigger', 'authorization', 'evidence']
+          }
+        },
+        weakestPath: { type: 'string', description: 'the least-controlled egress channel and its authorization' },
+        bypassRisk: { type: 'string', description: 'concretely: how an artifact could reach users through the weakest path WITHOUT the intended review/approval (e.g. "any contributor who can push a tag triggers a GitHub release publishing the VSIX, skipping the marketplace approval")' }
+      }
+    },
     summary: { type: 'string' }
   },
   required: ['checks', 'gateBeforeRelease', 'gateBetweenEditAndMain', 'summary']
@@ -381,7 +420,8 @@ const [gating, sizeMetrics, testReality, maintainers, depFreshness, testRun] = a
 
 Produce a STRUCTURED, EVIDENCE-BACKED inventory of every static check / guardrail and — the load-bearing column — whether each actually gates the path to the DEPLOYED artifact. Read the actual CI config, hook dirs, and tool configs. CALIBRATE TO THE RELEASE MODEL in the profile/context: the gate that matters is the one between an edit and what gets deployed, which may NOT be at main (e.g. main is an integration branch and CI gates main->release before a test deploy). Do not reflexively treat "main is unprotected" as the failure — locate where the real gate sits and judge that.
 For each check: name, owning unit, configured?, where it runs (local/pre-commit/pre-push/CI-on-PR/CI-on-main/CI-on-release/deploy-step/none), blocksMerge (does failure stop the merge/deploy at the point it runs — flag continueOnError/allow_failure/"|| true" as false), gatesDeployedArtifact (does this check actually sit on the release path so a failure stops the deploy), and a file:line/snippet as evidence.
-Then: actually attempt to RUN the type checker(s) (e.g. \`tsc --noEmit\` / svelte-check / a build) and report pass / N-errors / not-runnable per unit. Count explicitly disabled or relaxed lint/type rules. Finally answer the two questions, kept separate: (1) load-bearing — gateBeforeRelease: is there ANY automated check that blocks broken code from reaching the DEPLOYED artifact, at whatever branch/tag/step the release model puts it? and (2) secondary — gateBetweenEditAndMain: is main itself protected? State gateLocation. If a downstream release gate exists, a soft main is a hygiene note, not a release risk — say so.`,
+Then: actually attempt to RUN the type checker(s) (e.g. \`tsc --noEmit\` / svelte-check / a build) and report pass / N-errors / not-runnable per unit. Count explicitly disabled or relaxed lint/type rules. Finally answer the two questions, kept separate: (1) load-bearing — gateBeforeRelease: is there ANY automated check that blocks broken code from reaching the DEPLOYED artifact, at whatever branch/tag/step the release model puts it? and (2) secondary — gateBetweenEditAndMain: is main itself protected? State gateLocation. If a downstream release gate exists, a soft main is a hygiene note, not a release risk — say so.
+ALSO fill egressIntegrity — a SEPARATE question from the correctness gate above: of every channel by which the artifact reaches users (see release.artifactEgress in the profile; verify it against the actual workflow files — read the \`on:\` trigger blocks and any \`environment:\`/approval protections), is the LEAST-controlled one gated against an UNAUTHORIZED or UNREVIEWED publish? The general failure is a publish step fired by an event weaker than the review the project assumes gates releases — most often a publish-on-tag-push with no approval, when pushing a tag isn't itself a reviewed action (npm/PyPI/container publish, release binaries, or a GitHub-release artifact that duplicates an approval-gated marketplace/registry publish). For each path give channel, trigger, authorization control, and file:line evidence; set weakestPath and state the concrete bypassRisk (be precise about WHO can trigger it — e.g. "anyone with push/tag access", not "an attacker", since this is control asymmetry between channels, not an external break-in). A side-door egress that skips the intended approval is a real gap even when lower-severity than a prod-deploy bypass — note the blast radius (a registry users auto-update from vs a release page they must manually download).`,
     { label: 'gating-reality', phase: 'Metrics', schema: GATING_SCHEMA, model: M_JUDGE }),
 
   () => agent(`${CTX}
@@ -962,6 +1002,9 @@ const BANDS = `SCORING BANDS (pick the band each axis-factor falls in; the overa
 - ENFORCEMENT gate (edit -> DEPLOYED ARTIFACT, calibrated to the release model — grade the gate that protects what ships, at whatever branch/tag/step it sits; use gateBeforeRelease/gateLocation, NOT a generic "is main protected"):
   F: no automated check blocks broken code from reaching the deployed artifact anywhere on the path.   D: checks exist but ALL non-gating.   C: some gating on the release path, key checks (type/test) non-gating or absent.   B: lint+type gate the release path, tests run but partial.   A: lint+type+meaningful tests all block the release/deploy.
   NOTE: if main is an integration branch and the real gate is downstream (e.g. main->release CI before a test deploy), an unprotected main is a hygiene note, not an F — grade the downstream gate. Conversely, do not credit a gate that runs but cannot fail the deploy (continueOnError) on any branch.
+- RELEASE INTEGRITY / ARTIFACT EGRESS (supply-chain AUTHORIZATION — separate failure mode from the correctness gate above; use gating.egressIntegrity + release.artifactEgress/weakestEgress): grade the LEAST-controlled channel by which a DISTRIBUTED artifact reaches users, not the best-controlled one. If an approved/signed primary channel coexists with a side door shipping the SAME artifact under weaker control (e.g. a publish-on-tag-push with no approval — npm/PyPI/container/release-binary, or a GitHub-release artifact alongside a gated marketplace publish), the SIDE DOOR sets this grade — a strong primary channel does not redeem a weak one.
+  F: any actor who can push code/tags publishes a distributed artifact with no human approval and no restricted credential.   C: a side-door egress exists but to a lower-blast-radius channel (a release page a user must manually download from, not the marketplace/registry their client auto-updates from).   B: the weakest distribution channel needs a restricted secret but no human approval.   A: every channel that distributes the artifact requires a manual approval, protected environment, or restricted secret.   N/A: nothing is distributed (internal-only deploy already covered by the enforcement gate).
+  Blast radius calibrates severity but not existence: a tag-triggered publish of the same artifact an approved channel ships is a real integrity gap even when lower-severity (e.g. a release page vs the registry users auto-update from) — do not let "the primary channel is gated" hide it.
 - NAVIGABILITY: use the measured nav score (A>=85, B 70-84, C 55-69, D 40-54, F<40).
 - TEST REALITY: F none; D token/template scaffolds only; C partial; B substantial in core; A substantial + gating. HARD CAP: if TEST EXECUTION shows anySuiteRed=true, this factor cannot exceed C no matter how much coverage exists — a red suite is a landmine, not a safety net. (timed-out/needs-services/not-runnable is UNKNOWN, not a pass — do not credit it as green.)
 - DEPENDENCY exposure: F a known critical/high vuln sits unpatched with no scanning gate; C moderate vulns or many major-behind deps, no scanning in CI; B only low/moderate and reasonably current; A no known criticals/highs and a dependency/vuln scan runs. If audit was not-runnable, mark UNKNOWN and say so — do not score it A by default.
@@ -1081,7 +1124,7 @@ Structure:
 1. Title + date + one-paragraph "what this is" (a maintainability review for an LLM agent and a human; detected stack; the team/deploy context AND the release model the grades were calibrated on — state the branch/release flow in one line; note it is multi-unit if so).
 2. Two-axis grades up top (use the RECONCILED grades): AI-maintainability and human-maintainability — letter, score, the factor-band table behind each, 2-line rationale. Explain the divergence.
 3. Mechanical facts — a compact "measured spine": release gate yes/no AND WHERE it sits (gateBeforeRelease + gateLocation, calibrated to the release model — e.g. "gated at main->release before test deploy"); separately note whether main itself is protected (and frame an unprotected integration-branch main as a hygiene note, not a release risk); type-check-passes-now; test reality per unit (capability vs coverage) AND test execution (currently green/red, with how it was determined — CI history vs local timeboxed vs unknown); dependency exposure (worst vuln severity + counts; flag any unpatched critical/high); % editable files over ceiling; bus factor. These are the load-bearing numbers; lead with them. If a suite is RED or a test result is UNKNOWN, say so plainly — do not let it read as green.
-4. Static checks & dependencies — checks table with a "gates the release/deploy?" column (use gatesDeployedArtifact; flag anything that runs but doesn't gate the deployed artifact, and note where each check runs — PR/main/release/deploy-step); plus a short dependency line per unit (vuln counts by severity, major-behind count, notable advisories), noting whether any vuln scan actually gates.
+4. Static checks & dependencies — checks table with a "gates the release/deploy?" column (use gatesDeployedArtifact; flag anything that runs but doesn't gate the deployed artifact, and note where each check runs — PR/main/release/deploy-step); plus a short dependency line per unit (vuln counts by severity, major-behind count, notable advisories), noting whether any vuln scan actually gates. THEN an ARTIFACT EGRESS table (from release.artifactEgress + gating.egressIntegrity): every channel the build artifact ships through, its trigger and authorization control, flagging the weakest door and any path that bypasses the intended approval (e.g. a tag-triggered GitHub release publishing the same artifact a gated marketplace publish does). State the bypassRisk in one line. This is supply-chain authorization, distinct from "does CI catch bugs" — keep it separate from the gate row above.
 5. Enforcement gaps — ranked table (title / risk / fix / effort / leverage) + the "not worth enforcing" list.
 6. Cross-boundary contract drift — per boundary: enforcement mode, score, concrete producer<->consumer hazards, the lowest-cost fix. (This is the seam a per-file review misses — give it prominence.)
 7. Data model — store inventory; schema evolution trajectory (active/stale) with hot tables (actively evolving) and cold/forgotten tables (flag genuinely-unused ones with their evidence); the cross-store consistency surface (cross-store writes lacking an outbox/saga, cache invalidation gaps) — note this is a silent-breakage seam for human AND LLM editors; model readability (naming, nullability clarity, ER docs, schema-vs-code drift) for a human building a mental model. Skip the consistency subsection if single-store (say so).
@@ -1101,6 +1144,9 @@ return {
     gateBeforeRelease: gating?.gateBeforeRelease,
     gateLocation: gating?.gateLocation,
     gateToMain: gating?.gateBetweenEditAndMain,
+    artifactEgressPaths: (profile.release?.artifactEgress || []).map((e) => `${e.artifact}->${e.channel} [${e.trigger}/${e.authorization}]`),
+    weakestEgress: gating?.egressIntegrity?.weakestPath ?? profile.release?.weakestEgress ?? null,
+    egressBypassRisk: gating?.egressIntegrity?.bypassRisk ?? null,
     releaseModel: { mainBranchRole: profile.release?.mainBranchRole, gateLocation: profile.release?.gateLocation, deployTarget: profile.release?.deployTarget, confidence: profile.release?.confidence },
     busFactor: maintainers?.overallBusFactor,
     pctEditableOverCeiling: sizeMetrics?.pctEditableOverCeiling,
