@@ -1145,6 +1145,8 @@ HUMAN-AXIS: ${JSON.stringify(humanGrade)}
 
 ADVERSARIALLY RECONCILE — this is the verify pass the grade has never had. For each axis: check every factorBand against the actual measured facts above. Where a grader assigned a band more generous than the facts justify (e.g. credited tests the metric called token/template, or scored enforcement above C with no gate to main), CORRECT the band and adjust the score to be consistent with the bands. Remove any strength the metrics don't support. Then explain WHY the two axes diverge, grounded in facts (not "humans are different"). Return the final, defensible grades.
 
+You already have every fact you need INLINE — METRICS above plus each grader's cited evidence and bands. Do NOT re-read the repo or run grep/bash; reconcile from the provided data alone. Re-deriving facts you were already handed just burns wall-clock on the critical path.
+
 ${BANDS}`,
   { label: 'reconcile-grades', phase: 'Grade', schema: RECONCILE_SCHEMA })
 log(`Grades (reconciled): AI ${reconciled.aiAxis.grade}/${reconciled.aiAxis.score}, Human ${reconciled.humanAxis.grade}/${reconciled.humanAxis.score}`)
@@ -1183,7 +1185,7 @@ Structure:
 12. Prioritized action list — merge both grades' top recommendations AND any confirmed critic-investigation recommendations into one ordered, de-duplicated, highest-leverage-first list.
 
 Skimmable: tables and tight bullets, no filler. This file is the deliverable.`,
-  { label: 'write-report', phase: 'Report' })
+  { label: 'write-report', phase: 'Report', model: M_JUDGE })
 
 return {
   reportNote: report,
