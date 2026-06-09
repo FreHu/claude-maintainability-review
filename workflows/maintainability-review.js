@@ -561,12 +561,9 @@ This is the seam where data crosses a type/language gap and NOTHING may be stati
     { label: `drift:${b.from}->${b.to}`, phase: 'Analysis', schema: DRIFT_SCHEMA })
 }
 const driftPromises = (profile.boundaries || []).map(driftThunk)
-
-const analysisResults = await parallel([navThunk].concat(driftPromises))
-const nav = analysisResults[0]
-const driftResults = analysisResults.slice(1)
-const driftFindings = driftResults.filter(Boolean)
-log(`Analysis: nav=${nav?.score}, boundaries audited=${driftFindings.length}, worst contract score=${driftFindings.length ? Math.min(...driftFindings.map((d) => d.score)) : 'n/a'}`)
+// Analysis is EXECUTED in the fan-out orchestration block below (after the Gaps/
+// Duplication/Knowledge defs). nav+drift only become available there, but the
+// thunks are defined here so the schemas read next to them.
 
 // =====================================================================
 // Phase 4 — Gaps (could-enforce-but-don't), reasoned from the measured
@@ -598,7 +595,7 @@ const GAPS_SCHEMA = {
   required: ['gaps', 'notWorthEnforcing', 'summary']
 }
 
-const gaps = await agent(`${CTX}
+const gapsThunk = () => agent(`${CTX}
 
 ${METRICS}
 
@@ -654,7 +651,7 @@ const VERDICT_SCHEMA = {
 }
 const DEDUP_RULE = `Apply the extract-vs-layer rule: EXTRACT only when the duplicated thing is a NAMED CONCEPT (collapsing N copies into one searchable helper is a navigation win); do NOT propose extracting a one-liner whose only effect is to add an indirection hop. Prefer high-count structural clusters; ignore coincidental similarity and already-shared code.`
 
-const verifiedByRegion = await pipeline(
+const dupThunk = () => pipeline(
   profile.sourceRegions,
   (region) => agent(`${CTX}
 
@@ -681,8 +678,7 @@ Open the files. Confirm or refute; if real, sharpen the extraction and rate seve
     )
   )
 )
-const confirmed = verifiedByRegion.flat().filter(Boolean).filter((f) => f.verdict?.keep)
-log(`Duplication: ${confirmed.length} confirmed clusters`)
+// `confirmed` is computed in the fan-out orchestration block below.
 
 // =====================================================================
 // Phase 6 — Knowledge risk: cross ownership concentration (mechanical)
@@ -861,8 +857,7 @@ const DATAMODEL_SCHEMA = {
   required: ['stores', 'evolution', 'consistencySurface', 'modelReadability', 'summary']
 }
 
-const [knowledge, dataModel] = await parallel([
-  () => agent(`${CTX}
+const knowledgeThunk = () => agent(`${CTX}
 
 ${METRICS}
 
@@ -875,9 +870,9 @@ Assess BUS-FACTOR RISK — but do NOT equate concentration with risk. Ownership 
 A single-owner area that is well-tested, documented, and navigable is LOW residual risk — the knowledge lives in the artifact, and an LLM agent can operate on it without the owner. A single-owner area that is untested, undocumented, and full of large/grep-invisible code is HIGH residual risk — losing the owner orphans it, and an LLM is as stuck as a new hire because the code is the only spec.
 
 For each concentrated or orphaned area from the maintainer data, rate concentration, recoverability (use the test reality + nav findings), and the crossed residualRisk. State why, and the cheapest intervention to lower it (usually: add tests/docs to the concentrated area — NOT redistribute commits). Flag orphaned areas explicitly. Give a one-line bus-factor headline.`,
-    { label: 'knowledge-risk', phase: 'Knowledge', schema: KNOWLEDGE_SCHEMA }),
+    { label: 'knowledge-risk', phase: 'Knowledge', schema: KNOWLEDGE_SCHEMA })
 
-  () => agent(`${CTX}
+const dataModelThunk = () => agent(`${CTX}
 
 ${METRICS}
 
@@ -904,8 +899,32 @@ MODEL READABILITY: count top-level entities. ER diagram or schema docs? Naming c
 
 Be concrete — cite file paths and table names. Distinguish "stable by design" from "forgotten" using git evidence.`,
     { label: 'data-model', phase: 'DataModel', schema: DATAMODEL_SCHEMA })
-])
+
+// =====================================================================
+// Front-half fan-out — dependency-ordered, NOT phase-serial.
+// dup + datamodel depend only on detect/metrics, so they run concurrently
+// under the analysis->gaps critical path instead of strictly after it.
+// nav+drift are scheduled FIRST so the cap doesn't let dup's fan starve the
+// critical path; gaps (needs nav+drift) and knowledge (needs nav) then run
+// together while dup/datamodel are still finishing.
+// =====================================================================
+const analysisP = parallel([navThunk].concat(driftPromises))  // critical path — claims slots first
+const dupP = dupThunk()                                        // independent — fills slack
+const dataModelP = dataModelThunk()                            // independent — fills slack
+
+const analysisResults = await analysisP
+const nav = analysisResults[0]
+const driftFindings = analysisResults.slice(1).filter(Boolean)
+log(`Analysis: nav=${nav?.score}, boundaries audited=${driftFindings.length}, worst contract score=${driftFindings.length ? Math.min(...driftFindings.map((d) => d.score)) : 'n/a'}`)
+
+const [gaps, knowledge] = await parallel([gapsThunk, knowledgeThunk])
 log(`Knowledge: ${knowledge?.busFactorHeadline ?? '(none)'}`)
+
+const verifiedByRegion = await dupP
+const confirmed = verifiedByRegion.flat().filter(Boolean).filter((f) => f.verdict?.keep)
+log(`Duplication: ${confirmed.length} confirmed clusters`)
+
+const dataModel = await dataModelP
 log(`DataModel: stores=${dataModel?.stores?.length}, trajectory=${dataModel?.evolution?.trajectory}, entities=${dataModel?.modelReadability?.entityCount}, readability=${dataModel?.modelReadability?.score}, single-store=${dataModel?.consistencySurface?.singleStore}`)
 
 // =====================================================================
