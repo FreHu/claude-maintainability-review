@@ -31,7 +31,8 @@ $files = @(
   'skills/maintainability-review/SKILL.md',
   'workflows/maintainability-review.js',
   'commands/dump-workflow.md',
-  'scripts/dump-workflow.py'
+  'scripts/dump-workflow.py',
+  'scripts/wftree.py'
 )
 
 function Local([string]$p) { $p -replace '/', '\' }
@@ -76,6 +77,7 @@ Done. Installed:
   - workflow maintainability-review   (the multi-agent engine)
   - command  /dump-workflow           (recover a run's per-agent outputs)
   - script   dump-workflow.py
+  - script   wftree.py                (agent->tool timing tree of a run)
 
 Restart Claude Code (or start a new session) so it picks up the new skill.
 "@
