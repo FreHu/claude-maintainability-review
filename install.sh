@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# install.sh — install the maintainability-review skill, workflow, dump command,
-# and helper script into your Claude Code config directory.
+# install.sh — install the maintainability-review workflow, dump command,
+# and helper scripts into your Claude Code config directory.
 #
 # Usage:
 #   ./install.sh                 # install into $CLAUDE_CONFIG_DIR or ~/.claude
@@ -25,7 +25,6 @@ done
 
 # repo-relative source -> install-relative destination
 FILES=(
-  "skills/maintainability-review/SKILL.md"
   "workflows/maintainability-review.js"
   "commands/dump-workflow.md"
   "scripts/dump-workflow.py"
@@ -36,7 +35,10 @@ if [ "$MODE" = "uninstall" ]; then
   for f in "${FILES[@]}"; do
     if [ -f "$TARGET/$f" ]; then rm -f "$TARGET/$f"; echo "removed  $TARGET/$f"; fi
   done
-  # drop the skill dir if now empty
+  # legacy: older versions installed a skill wrapper; the workflow is now the sole surface
+  if [ -f "$TARGET/skills/maintainability-review/SKILL.md" ]; then
+    rm -f "$TARGET/skills/maintainability-review/SKILL.md"; echo "removed  $TARGET/skills/maintainability-review/SKILL.md"
+  fi
   rmdir "$TARGET/skills/maintainability-review" 2>/dev/null || true
   echo "uninstalled from $TARGET"
   exit 0
@@ -52,14 +54,17 @@ for f in "${FILES[@]}"; do
   cp "$REPO/$f" "$dest"
 done
 
-# The skill + dump command reference ~/.claude/... literally. If installing to a
-# non-default config dir, rewrite those references so they point at the real dir.
+# legacy: older versions installed a skill wrapper alongside the workflow. The workflow is
+# now the sole surface, so remove a stale skill on upgrade.
+rm -f "$TARGET/skills/maintainability-review/SKILL.md" 2>/dev/null || true
+rmdir "$TARGET/skills/maintainability-review" 2>/dev/null || true
+
+# The dump command references ~/.claude/... literally. If installing to a non-default
+# config dir, rewrite those references so they point at the real dir.
 if [ "$TARGET" != "$DEFAULT" ]; then
   esc="${TARGET//\\/\\\\}"; esc="${esc//&/\\&}"
-  for f in "skills/maintainability-review/SKILL.md" "commands/dump-workflow.md"; do
-    sed -i.bak "s|~/.claude|$esc|g" "$TARGET/$f" && rm -f "$TARGET/$f.bak"
-  done
-  echo "rewrote ~/.claude references -> $TARGET in the skill + dump command"
+  sed -i.bak "s|~/.claude|$esc|g" "$TARGET/commands/dump-workflow.md" && rm -f "$TARGET/commands/dump-workflow.md.bak"
+  echo "rewrote ~/.claude references -> $TARGET in the dump command"
 fi
 
 chmod +x "$TARGET/scripts/dump-workflow.py" 2>/dev/null || true
@@ -68,11 +73,10 @@ chmod +x "$TARGET/scripts/wftree.py" 2>/dev/null || true
 cat <<EOF
 
 Done. Installed:
-  - skill    maintainability-review   (trigger: "run the maintainability review")
-  - workflow maintainability-review   (the multi-agent engine)
+  - workflow maintainability-review   (the multi-agent engine; trigger: "run the maintainability review")
   - command  /dump-workflow           (recover a run's per-agent outputs)
   - script   dump-workflow.py
   - script   wftree.py                (agent->tool timing tree of a run)
 
-Restart Claude Code (or start a new session) so it picks up the new skill.
+Restart Claude Code (or start a new session) so it picks up the new workflow.
 EOF

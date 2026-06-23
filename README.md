@@ -45,19 +45,20 @@ installer for your shell:
 .\install.ps1
 ```
 
-This copies four files into your Claude Code config directory (`$CLAUDE_CONFIG_DIR`, or
+This copies the following into your Claude Code config directory (`$CLAUDE_CONFIG_DIR`, or
 `~/.claude` by default):
 
 | File | Installs to | What it is |
 |---|---|---|
-| `skills/maintainability-review/SKILL.md` | `skills/maintainability-review/` | the trigger + arg contract |
-| `workflows/maintainability-review.js` | `workflows/` | the multi-agent engine |
+| `workflows/maintainability-review.js` | `workflows/` | the multi-agent engine (the sole surface — triggers on "run the maintainability review", takes the args) |
 | `commands/dump-workflow.md` | `commands/` | the `/dump-workflow` recovery command |
 | `scripts/dump-workflow.py` | `scripts/` | the deterministic journal→markdown dumper |
+| `scripts/wftree.py` | `scripts/` | agent→tool timing tree of a run |
 
 Install elsewhere with `--dir <path>` (bash) or `-Dir <path>` (PowerShell); the installer
-rewrites the `~/.claude` references in the skill and command to match. Remove everything with
-`--uninstall` / `-Uninstall`. Restart Claude Code afterward so it picks up the new skill.
+rewrites the `~/.claude` references in the dump command to match. Remove everything with
+`--uninstall` / `-Uninstall` (this also cleans up the skill wrapper shipped by older versions).
+Restart Claude Code afterward so it picks up the new workflow.
 
 ## Use it
 
@@ -65,7 +66,7 @@ In any repo, just ask:
 
 > run the maintainability review
 
-The skill triggers the workflow, which runs in the background and notifies you on completion.
+Claude maps that onto the workflow and launches it; it runs in the background and notifies you on completion.
 It reports the two grades, the load-bearing facts, any confirmed critic findings, and the
 path to the written `maintainability-review.md`.
 
@@ -96,7 +97,7 @@ Run it on a clean working tree if that matters to you.
 
 ### Calibration 
 
-The grades are calibrated on your deploy context and release flow. Before launching, the skill
+The grades are calibrated on your deploy context and release flow. Before launching, Claude
 will usually **ask you** about your release pipeline, or it infers from
 the repo (CI trigger branches, env names) and sometimes guesses. Once the background workflow
 starts it can't ask, so calibration is settled up front. You can skip the back-and-forth by
@@ -112,7 +113,7 @@ penalize a soft `main` that doesn't actually matter.
 
 ### Passing arguments
 
-You don't write JSON. You ask in plain language and the skill maps your intent onto the
+You don't write JSON. You ask in plain language and Claude maps your intent onto the
 workflow's arguments before it launches — that's all the calibration examples above are doing.
 Name a value and Claude will pick it up:
 
@@ -122,9 +123,26 @@ Name a value and Claude will pick it up:
 maps to `{ focus: "payments service", skipTestRun: true, models: { mechanical: "sonnet" } }`.
 
 If you'd rather be exact, just say so — "pass `testTimeoutSec: 300` and `maxCriticProbes: 8`" —
-and it goes through verbatim. The full argument list (`deployContext`, `team`, `releaseModel`,
-`maxCriticProbes`, `models`, `focus`, window sizes, `skipTestRun`, …) with defaults and meanings
-lives in [`skills/maintainability-review/SKILL.md`](skills/maintainability-review/SKILL.md).
+and it goes through verbatim. The full argument list (all optional):
+
+| arg | values | default | notes |
+|---|---|---|---|
+| `deployContext` | `"prod"` \| `"test"` | auto-detected | does the code deploy to production or a test/staging env? |
+| `team` | `"solo"` \| `"small"` \| `"team"` | inferred from committers | calibrates how harshly ungated deploys / missing docs weigh |
+| `releaseModel` | free text | inferred from CI trigger branches | **the branch/release/deploy flow and where CI actually gates.** Grades the gate before the *deployed artifact*, not "is main protected" — if main is an integration branch and the real gate is downstream, say so or it may penalize a soft main that doesn't matter. |
+| `maxCriticProbes` | integer | `5` | how many critic-found "unmeasured dimension" gaps get a real investigation agent (`0` disables) |
+| `models` | `{ mechanical, judgment }` | `{ mechanical: "haiku", judgment: "sonnet" }` | per-tier model override; the reasoning tier always inherits the session model |
+| `date` | `"YYYY-MM-DD"` | today | stamped into the report heading |
+| `focus` | free text | — | narrow the review to an area or concern |
+| `activeWindowMonths` | integer | `24` | window for "active maintainer" in the bus-factor analysis |
+| `recentWindowMonths` | integer | `6` | recency probe for detecting departed/orphaned-area owners |
+| `blameFileCap` | integer | `5` | cap on `git blame` line-ownership files (keeps the run bounded) |
+| `testTimeoutSec` | integer | `120` | hard timeout for any *local* test run (CI history is read first) |
+| `skipTestRun` | boolean | `false` | never run tests locally — rely on CI history only. Use when the suite needs services you can't bring up |
+
+The arg contract also lives at the top of
+[`workflows/maintainability-review.js`](workflows/maintainability-review.js) (in `meta.whenToUse`,
+which is what Claude reads when deciding how to launch).
 
 ## Subagent output dump
 
@@ -144,10 +162,10 @@ Without this you only get the final report, and the rest is browsable in the CLI
 
 ## Customizing the review
 
-The grading logic, phases, schemas, and prompts all live in
-[`workflows/maintainability-review.js`](workflows/maintainability-review.js). Edit that file to
-change *how* it reviews. The skill is only the trigger and the arg contract — leave it alone
-unless you're changing the inputs.
+The grading logic, phases, schemas, prompts, and the arg contract all live in
+[`workflows/maintainability-review.js`](workflows/maintainability-review.js) — the workflow is
+the single surface. Edit that file to change *how* it reviews; edit `meta.whenToUse` to change
+the trigger description and the calibration Claude asks about before launching.
 
 ## License
 

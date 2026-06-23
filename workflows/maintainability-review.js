@@ -1,7 +1,7 @@
 export const meta = {
   name: 'maintainability-review',
   description: 'Maintainability review with a mechanical-metrics spine (gating reality, test reality, size, bus factor), cross-boundary contract-drift detection, banded+verified grading, and a completeness critic. Multi-repo aware.',
-  whenToUse: 'Gauge how maintainable a codebase is for a future LLM agent and a human, with grades anchored to measured facts (gating, test reality, test pass/fail, dependency vulns, size, bus factor, data model) rather than vibes. Multi-unit/multi-repo aware. Optional args: { deployContext, team, date, focus, activeWindowMonths=24, recentWindowMonths=6, blameFileCap=5, testTimeoutSec=120, skipTestRun=false }',
+  whenToUse: 'Gauge how maintainable a codebase is for a future LLM agent and a human, with grades anchored to measured facts (gating reality, test reality, test pass/fail, dependency vulns, size, bus factor, data model) rather than vibes. Multi-unit/multi-repo aware. CALIBRATION — settle before launching, because the workflow runs in the background and cannot ask mid-run: deployContext (prod|test), team (solo|small|team), and especially releaseModel — does a merge to main ship, or is main an integration branch with the real gate downstream (release branch / tag / deploy step)? If it is not obvious from the repo (README, CI trigger branches, env names), ask the user one line first. Pass today date. ARGS (all optional): { deployContext, team, releaseModel, date, focus, maxCriticProbes=5, models:{mechanical,judgment}, activeWindowMonths=24, recentWindowMonths=6, blameFileCap=5, testTimeoutSec=120, skipTestRun=false }. On completion report both grades and why they diverge, the load-bearing facts, any confirmed critic findings, and the path to the written maintainability-review.md.',
   phases: [
     { title: 'Detect', detail: 'profile stack, deployable units, boundaries, regions, nav-aids, context' },
     { title: 'Metrics', detail: 'mechanical spine: gating reality, size distribution, test reality, maintainers/bus-factor' },
@@ -18,6 +18,17 @@ export const meta = {
 }
 
 // ---- caller overrides ----
+// Arg contract (the invoker reads `whenToUse` in meta above; this is the maintainer-facing
+// reference). All optional:
+//   deployContext "prod"|"test"      — does this deploy to production? calibrates how hard ungated deploys weigh
+//   team          "solo"|"small"|"team" — inferred from committers; calibrates doc/gate harshness
+//   releaseModel  free text          — WHERE CI gates relative to the deployed artifact (load-bearing)
+//   maxCriticProbes int (5)          — critic-found unmeasured dimensions that get a real investigator (0 disables)
+//   models        {mechanical,judgment} — per-tier overrides; reasoning tier always inherits the session model
+//   date          "YYYY-MM-DD"       — stamped into the report heading
+//   focus         free text          — narrow the review to an area
+//   activeWindowMonths / recentWindowMonths / blameFileCap — bus-factor windows + git blame cap
+//   testTimeoutSec (120) / skipTestRun — local test-run timeout / never run tests locally (CI history only)
 const ov = args && typeof args === 'object' ? args : {}
 const ACTIVE_MONTHS = ov.activeWindowMonths || 24
 const RECENT_MONTHS = ov.recentWindowMonths || 6
