@@ -9,7 +9,10 @@ gate before the *deployed* artifact, are the tests real or scaffolds, is any sui
 red, what's the worst dependency vulnerability, how big are the editable files, what's the
 bus factor. On top of that spine it audits **cross-boundary contract drift** (the seam where
 a C# API and a JS frontend silently disagree on a field), estimates **bus-factor risk**
-crossed with recoverability, profiles the **data model**, and runs a **completeness critic**
+crossed with recoverability *and* consequence-of-loss — who is harmed if the sole owner
+vanishes, and whether continuation can transfer (license, forkability, channel identity), so
+bus factor 1 reads as baseline on a personal project and as a real risk on org-critical or
+non-forkable distributed code — profiles the **data model**, and runs a **completeness critic**
 that asks "what did we *not* measure?" then spawns investigators to actually go measure it —
 so a confirmed gap moves the grade instead of sitting in a footnote.
 
@@ -129,6 +132,7 @@ and it goes through verbatim. The full argument list (all optional):
 |---|---|---|---|
 | `deployContext` | `"prod"` \| `"test"` | auto-detected | does the code deploy to production or a test/staging env? |
 | `team` | `"solo"` \| `"small"` \| `"team"` | inferred from committers | calibrates how harshly ungated deploys / missing docs weigh |
+| `dependentScope` | `"personal-no-consumers"` \| `"org-internal"` \| `"external-consumers"` | inferred from team + artifact egress | who is harmed if the sole owner vanishes — calibrates how hard a low bus factor weighs. Solo personal project with no consumers ⇒ bus factor 1 is baseline, not a defect; declare it when the repo can't reveal who depends on it |
 | `releaseModel` | free text | inferred from CI trigger branches | **the branch/release/deploy flow and where CI actually gates.** Grades the gate before the *deployed artifact*, not "is main protected" — if main is an integration branch and the real gate is downstream, say so or it may penalize a soft main that doesn't matter. |
 | `maxCriticProbes` | integer | `5` | how many critic-found "unmeasured dimension" gaps get a real investigation agent (`0` disables) |
 | `models` | `{ mechanical, judgment }` | `{ mechanical: "haiku", judgment: "sonnet" }` | per-tier model override; the reasoning tier always inherits the session model |

@@ -1,5 +1,6 @@
 export const meta = {
   name: 'maintainability-review',
+  version: '1.1.0',  // bump when the spine/grading/schema changes; surfaced in the report + final summary so a review is traceable to the rubric that produced it
   description: 'Maintainability review with a mechanical-metrics spine (gating reality, test reality, size, bus factor), cross-boundary contract-drift detection, banded+verified grading, and a completeness critic. Multi-repo aware.',
   whenToUse: 'Gauge how maintainable a codebase is for a future LLM agent and a human, with grades anchored to measured facts (gating reality, test reality, test pass/fail, dependency vulns, size, bus factor, data model) rather than vibes. Multi-unit/multi-repo aware. CALIBRATION — settle before launching, because the workflow runs in the background and cannot ask mid-run: deployContext (prod|test), team (solo|small|team), and especially releaseModel — does a merge to main ship, or is main an integration branch with the real gate downstream (release branch / tag / deploy step)? If it is not obvious from the repo (README, CI trigger branches, env names), ask the user one line first. Pass today date. ARGS (all optional): { deployContext, team, releaseModel, date, focus, maxCriticProbes=5, models:{mechanical,judgment}, activeWindowMonths=24, recentWindowMonths=6, blameFileCap=5, testTimeoutSec=120, skipTestRun=false }. On completion report both grades and why they diverge, the load-bearing facts, any confirmed critic findings, and the path to the written maintainability-review.md.',
   phases: [
@@ -8,7 +9,7 @@ export const meta = {
     { title: 'Analysis', detail: 'navigability + cross-boundary contract drift' },
     { title: 'Gaps', detail: 'enforcement gaps reasoned from measured facts + analysis findings (incl. nav/drift-derived gaps)' },
     { title: 'Duplication', detail: 'finders per region, adversarially verified' },
-    { title: 'Knowledge', detail: 'cross ownership concentration with recoverability → bus-factor risk' },
+    { title: 'Knowledge', detail: 'cross ownership concentration with recoverability AND consequence-of-loss (who depends · forkability) → bus-factor risk' },
     { title: 'DataModel', detail: 'store inventory, schema evolution trajectory, cross-store consistency surface, model readability' },
     { title: 'Critic', detail: 'discover what was NOT measured by asking what is missing — emit unmeasured dimensions as a probe plan, not a closing summary' },
     { title: 'Investigate', detail: 'spawn one investigator per worthwhile critic-found dimension; actually measure it so a confirmed gap moves the grade instead of footnoting it' },
@@ -22,6 +23,10 @@ export const meta = {
 // reference). All optional:
 //   deployContext "prod"|"test"      — does this deploy to production? calibrates how hard ungated deploys weigh
 //   team          "solo"|"small"|"team" — inferred from committers; calibrates doc/gate harshness
+//   dependentScope "personal-no-consumers"|"org-internal"|"external-consumers" — WHO is harmed if a sole
+//                  owner vanishes; calibrates how hard a low bus factor weighs (a solo personal project with
+//                  no consumers => bus factor 1 is baseline, not a defect). Inferred from team + artifactEgress
+//                  if omitted; declare it when the repo can't reveal it (e.g. internal use that isn't visible).
 //   releaseModel  free text          — WHERE CI gates relative to the deployed artifact (load-bearing)
 //   maxCriticProbes int (5)          — critic-found unmeasured dimensions that get a real investigator (0 disables)
 //   models        {mechanical,judgment} — per-tier overrides; reasoning tier always inherits the session model
@@ -198,10 +203,12 @@ const profile = {
   context: {
     ...detected.context,
     ...(ov.team ? { team: ov.team } : {}),
-    ...(ov.deployContext ? { deployContext: ov.deployContext } : {})
+    ...(ov.deployContext ? { deployContext: ov.deployContext } : {}),
+    ...(ov.dependentScope ? { dependentScope: ov.dependentScope } : {})
   }
 }
 const CTX = `PROJECT PROFILE (detected${ov.team || ov.deployContext ? ', caller overrides applied' : ''}):\n${JSON.stringify(profile, null, 2)}\n${RELEASE_MODEL ? `\nCALLER-DECLARED RELEASE/DEPLOY MODEL (authoritative — calibrate gating to THIS, not to a generic "protect main" assumption):\n${RELEASE_MODEL}\n` : ''}${ov.focus ? `\nCALLER FOCUS: ${ov.focus}\n` : ''}`
+log(`maintainability-review rubric v${meta.version}`)
 log(`Detected: ${profile.stack.language} | ${profile.deployableUnits.length} units, ${profile.boundaries.length} boundaries, ${profile.sourceRegions.length} regions | team=${profile.context.team}, deploy=${profile.context.deployContext}`)
 
 // =====================================================================
@@ -702,6 +709,20 @@ const KNOWLEDGE_SCHEMA = {
   type: 'object',
   properties: {
     busFactorHeadline: { type: 'string' },
+    consequenceModel: {
+      type: 'object',
+      description: 'the CONSEQUENCE side of bus-factor risk — WHO is harmed if a sole/dominant owner vanishes, and whether continuation can transfer to them. Bus factor is only as bad as its consequence: solo ownership of an undistributed personal project is the EXPECTED baseline (not a defect), while the SAME bus factor over org-depended-on or externally-distributed code is where it actually bites. This is orthogonal to recoverability and scales the residual risk.',
+      properties: {
+        dependentScope: { type: 'string', enum: ['personal-no-consumers', 'org-internal', 'external-consumers', 'unknown'], description: 'who relies on this if the owner leaves: nobody beyond the author / the owning org or other internal teams / external+distributed consumers. Infer from team + release.artifactEgress (a published artifact => external-consumers) unless the caller declared dependentScope.' },
+        isDistributed: { type: 'boolean', description: 'does a build artifact reach consumers outside the author? read from release.artifactEgress' },
+        consumerReach: { type: 'string', enum: ['none', 'niche', 'widely-used', 'unknown'], description: 'rough blast radius of distribution — scales the consequence; a published artifact with many dependents amplifies a bus factor of 1 even when the code itself is fine' },
+        forkability: { type: 'string', enum: ['forkable', 'partially-forkable', 'not-forkable', 'n-a'], description: 'can a THIRD PARTY continue it if the owner vanishes? requires source available + a license that permits a fork + a build a stranger can reproduce. A proprietary/closed distributed artifact is NOT forkable — losing the owner kills it with no recourse. n-a if nothing is distributed.' },
+        forkabilityBasis: { type: 'string', description: 'license id + source availability + build-reproducibility evidence behind the forkability call' },
+        continuationFriction: { type: 'string', description: 'what a fork CANNOT inherit even when the code is forkable, and the consumer-side cost of switching: published namespace / registry name / marketplace identity, signing keys or publisher credentials, the domain, accrued reviews/SEO/trust. Name the ecosystem wrinkle concretely (e.g. "a marketplace fork ships as a SECOND, distinct extension — the registry now lists two and users must actively migrate; not the maintainer\'s fault, an ecosystem artifact"). "none" if continuation transfers cleanly.' },
+        notAuthorFault: { type: 'boolean', description: 'true when the residual continuity risk stems from the project being solo-by-nature or from ecosystem mechanics (namespace/identity non-transfer), NOT from the maintainer neglecting maintainability — a solo author who made the code forkable + tested + documented has done what they can. Flag as a context note, do NOT grade as a personal defect.' }
+      },
+      required: ['dependentScope', 'isDistributed', 'forkability']
+    },
     areas: {
       type: 'array',
       items: {
@@ -711,7 +732,7 @@ const KNOWLEDGE_SCHEMA = {
           unit: { type: 'string' },
           concentration: { type: 'string', enum: ['high', 'medium', 'low'], description: 'from ownership share + bus factor' },
           recoverability: { type: 'string', enum: ['high', 'medium', 'low'], description: 'can the knowledge be reconstructed from tests+docs+navigable code if the owner leaves?' },
-          residualRisk: { type: 'string', enum: ['high', 'medium', 'low'], description: 'concentration crossed with (in)recoverability' },
+          residualRisk: { type: 'string', enum: ['high', 'medium', 'low'], description: 'concentration crossed with (in)recoverability AND consequence-of-loss (dependentScope/distribution/forkability from consequenceModel) — high concentration over a personal undistributed project is LOW residual risk; the same over org-critical or non-forkable distributed code is HIGH' },
           why: { type: 'string' },
           whatWouldLowerIt: { type: 'string', description: 'the cheapest intervention: usually tests/docs on the concentrated area, not redistributing commits' }
         },
@@ -721,7 +742,7 @@ const KNOWLEDGE_SCHEMA = {
     orphanedAreas: { type: 'array', items: { type: 'string' }, description: 'areas whose owners are no longer active — no human to ask AND maybe undocumented' },
     summary: { type: 'string' }
   },
-  required: ['busFactorHeadline', 'areas', 'summary']
+  required: ['busFactorHeadline', 'consequenceModel', 'areas', 'summary']
 }
 
 const DATAMODEL_SCHEMA = {
@@ -874,13 +895,20 @@ ${METRICS}
 
 NAVIGABILITY: ${JSON.stringify(nav)}
 
-Assess BUS-FACTOR RISK — but do NOT equate concentration with risk. Ownership concentration is a measured fact (in MAINTAINERS above). It only becomes RISK when crossed with IRRECOVERABILITY:
+Assess BUS-FACTOR RISK — but do NOT equate concentration with risk. Ownership concentration is a measured fact (in MAINTAINERS above). It becomes RISK only when crossed with TWO independent dampeners — irrecoverability AND consequence-of-loss:
 
-  residual risk(area) = ownership concentration  ÷  recoverability(tests + docs + navigability)
+  residual risk(area) = ownership concentration  ÷  recoverability(tests + docs + navigability)  ×  consequence-of-loss(who depends on it · distribution reach · (non-)transferability of continuation)
 
-A single-owner area that is well-tested, documented, and navigable is LOW residual risk — the knowledge lives in the artifact, and an LLM agent can operate on it without the owner. A single-owner area that is untested, undocumented, and full of large/grep-invisible code is HIGH residual risk — losing the owner orphans it, and an LLM is as stuck as a new hire because the code is the only spec.
+RECOVERABILITY (can the knowledge be reconstructed?): a single-owner area that is well-tested, documented, and navigable is LOW on this axis — the knowledge lives in the artifact, and an LLM agent can operate on it without the owner. Untested + undocumented + large/grep-invisible code is HIGH — losing the owner orphans it, and an LLM is as stuck as a new hire because the code is the only spec.
 
-For each concentrated or orphaned area from the maintainer data, rate concentration, recoverability (use the test reality + nav findings), and the crossed residualRisk. State why, and the cheapest intervention to lower it (usually: add tests/docs to the concentrated area — NOT redistribute commits). Flag orphaned areas explicitly. Give a one-line bus-factor headline.`,
+CONSEQUENCE-OF-LOSS (who is harmed, and can continuation transfer?) — fill consequenceModel, because the SAME bus factor of 1 means opposite things by context and the grade must reflect that:
+- dependentScope: a solo-owned PERSONAL project with NO external consumers => bus factor 1 is the EXPECTED baseline, NOT a finding — do not penalize it; say so explicitly. Solo ownership of code an ORG or other internal teams depend on => a genuine single-point-of-failure for that org. A DISTRIBUTED artifact (see release.artifactEgress) => the risk transfers to external consumers. Infer scope from team + artifactEgress unless the caller declared dependentScope.
+- consumerReach scales it: a published artifact with many dependents amplifies bus factor 1 even when the code is clean; one with ~no users does not.
+- forkability is a real MITIGATION but only if it actually exists: source available + a license that permits a fork + a build a stranger can reproduce. CHECK THE LICENSE (read LICENSE / package manifest). A permissively-licensed, maintainable, forkable distributed artifact has LOW residual risk even at bus factor 1 — anyone can pick it up. A proprietary/closed distributed artifact is NOT forkable: losing the owner kills it with no recourse — HIGH, regardless of code quality.
+- continuationFriction: even a clean fork CANNOT inherit the published identity — registry/package namespace, marketplace publisher ID, signing keys/credentials, the domain, accrued reviews/SEO/trust — and consumers must actively migrate. Name the ecosystem wrinkle concretely (e.g. a forked VS Code/marketplace extension ships as a SECOND, distinct listing — the marketplace now shows two and users must switch). This is residual continuity cost, not a code defect.
+- notAuthorFault: when the residual risk is solo-by-nature or pure ecosystem mechanics (identity non-transfer) AND the author already made the code forkable/tested/documented, set this true: report it as a CONTEXT NOTE, do NOT grade it as the maintainer's personal failing. The cheapest interventions here are continuity ones (a SUCCESSORS/handoff note, a named backup owner, publishing build/release steps a forker can follow) — NOT redistributing commits.
+
+For each concentrated or orphaned area from the maintainer data, rate concentration, recoverability (use the test reality + nav findings), and the crossed residualRisk (fold in the project-level consequenceModel). State why, and the cheapest intervention to lower it. Flag orphaned areas explicitly. Give a one-line bus-factor headline that names the consequence framing (e.g. "solo but forkable + low reach → low real risk", or "solo owner of org-critical untested area → high").`,
     { label: 'knowledge-risk', phase: 'Knowledge', schema: KNOWLEDGE_SCHEMA })
 
 const dataModelThunk = () => agent(`${CTX}
@@ -1068,7 +1096,7 @@ const BANDS = `SCORING BANDS (pick the band each axis-factor falls in; the overa
 - TEST REALITY: F none; D token/template scaffolds only; C partial; B substantial in core; A substantial + gating. HARD CAP: if TEST EXECUTION shows anySuiteRed=true, this factor cannot exceed C no matter how much coverage exists — a red suite is a landmine, not a safety net. (timed-out/needs-services/not-runnable is UNKNOWN, not a pass — do not credit it as green.)
 - DEPENDENCY exposure: F a known critical/high vuln sits unpatched with no scanning gate; C moderate vulns or many major-behind deps, no scanning in CI; B only low/moderate and reasonably current; A no known criticals/highs and a dependency/vuln scan runs. If audit was not-runnable, mark UNKNOWN and say so — do not score it A by default.
 - CONTRACT/BOUNDARY safety: F grep-and-pray across a type gap; C runtime-validation only; B generated/shared types not gated; A shared/generated types gated by a type check.
-- BUS-FACTOR residual risk: weight by the recoverability crossing, not raw concentration.
+- BUS-FACTOR residual risk: weight by recoverability AND consequence-of-loss, NOT raw concentration. Use consequenceModel. A solo/concentrated owner is only a real risk where someone is harmed if they vanish: F a non-forkable distributed artifact OR an org-critical area that is also untested/undocumented (single point of failure with no recourse); C concentrated + org-internal but recoverable, or distributed-but-forkable with high continuation friction; B concentrated but well-covered with a continuity path (forkable + low reach, or a named backup/handoff); A no concentration risk, or fully recoverable + cleanly transferable. CONTEXT FLOOR: a solo-owned PERSONAL project with no external consumers is the EXPECTED baseline — bus factor 1 is N/A there, not a demerit. And where consequenceModel.notAuthorFault is true (solo-by-nature, or pure ecosystem identity non-transfer, with the code already forkable/tested/documented), treat residual continuity risk as a CONTEXT NOTE — do not drop the grade for it; the author has done all that is in their control.
 - DATA-MODEL: two sub-signals. READABILITY (human axis): F schema-vs-code drift or several forgotten/deprecated entities still mapped in the model (dead weight a human must wade through) + inconsistent naming + implicit nullability; C single readable store, some naming drift, no ER docs; B consistent naming + explicit nullability OR documented model; A documented (ER/docs) + consistent + explicit + no drift. CONSISTENCY SURFACE (BOTH axes): F multi-store cross-store writes with no outbox/saga AND cache with no invalidation (silent corruption on any edit); C cross-store writes mitigated by idempotency/retry only; B explicit invalidation + at-least-once; A single store, or every cross-store write transactional/outboxed. A single-store system scores N/A on consistency — do not penalize.
 A strong lint CONFIG with no gate is NOT above a C on the enforcement factor. Be calibrated, not generous.
 A gate that exists downstream (on the release branch/tag) but not at main still counts as a gate on the release path — grade it as present; only the window between main and the release gate is unguarded, which is a lesser, recoverable risk.
@@ -1077,7 +1105,8 @@ A gate that exists downstream (on the release branch/tag) but not at main still 
 const CALIBRATION = `CONTEXT CALIBRATION: team=${profile.context.team}, deployContext=${profile.context.deployContext}. RELEASE MODEL: mainRole=${profile.release?.mainBranchRole ?? 'unknown'}, gateLocation=${profile.release?.gateLocation ?? 'unknown'}, deployTarget=${profile.release?.deployTarget ?? 'unknown'}.
 - Grade the gate that protects the DEPLOYED artifact (gateBeforeRelease / release.gateLocation), NOT a generic "is main protected". If main is an integration branch with a gated downstream release, a soft main is a hygiene note — do not penalize it as a missing gate.
 - solo and/or test/staging target: do NOT heavily penalize an ungated deploy; the real risk is the ABSENCE of ANY enforcement point between an edit and the deployed artifact. Weight machine-checkable guardrails heavily.
-- team and/or prod target: weight release-path gating, onboarding docs, test coverage that gives confidence to change, AND bus-factor residual risk heavily.`
+- team and/or prod target: weight release-path gating, onboarding docs, test coverage that gives confidence to change, AND bus-factor residual risk heavily.
+- BUS-FACTOR consequence (dependentScope=${profile.context.dependentScope ?? 'infer from team + artifactEgress'}): the harm of a low bus factor depends on WHO depends on the code, not the number alone. A solo-owned personal project with no external consumers => bus factor 1 is the EXPECTED baseline; do NOT penalize it. Org-internal dependence => single-point-of-failure for the org; weight it. A DISTRIBUTED artifact => weight by consumer reach and FORKABILITY: permissively-licensed + maintainable + forkable largely neutralizes bus factor 1 (anyone can continue it); proprietary/closed does not (no recourse). Residual continuity friction that is solo-by-nature or pure ecosystem identity non-transfer (consequenceModel.notAuthorFault) is a CONTEXT NOTE, not a graded defect against the maintainer.`
 
 const GRADE_SCHEMA = {
   type: 'object',
@@ -1182,7 +1211,7 @@ Compose from this data (do not invent; if something is empty, say so). Every gra
 ${reportInput}
 
 Structure:
-1. Title + date + one-paragraph "what this is" (a maintainability review for an LLM agent and a human; detected stack; the team/deploy context AND the release model the grades were calibrated on — state the branch/release flow in one line; note it is multi-unit if so).
+1. Title + date + a "rubric version: ${meta.version}" line (verbatim — this ties the review to the grading rubric that produced it) + one-paragraph "what this is" (a maintainability review for an LLM agent and a human; detected stack; the team/deploy context AND the release model the grades were calibrated on — state the branch/release flow in one line; note it is multi-unit if so).
 2. Two-axis grades up top (use the RECONCILED grades): AI-maintainability and human-maintainability — letter, score, the factor-band table behind each, 2-line rationale. Explain the divergence.
 3. Mechanical facts — a compact "measured spine": release gate yes/no AND WHERE it sits (gateBeforeRelease + gateLocation, calibrated to the release model — e.g. "gated at main->release before test deploy"); separately note whether main itself is protected (and frame an unprotected integration-branch main as a hygiene note, not a release risk); type-check-passes-now; test reality per unit (capability vs coverage) AND test execution (currently green/red, with how it was determined — CI history vs local timeboxed vs unknown); dependency exposure (worst vuln severity + counts; flag any unpatched critical/high); % editable files over ceiling; bus factor. These are the load-bearing numbers; lead with them. If a suite is RED or a test result is UNKNOWN, say so plainly — do not let it read as green.
 4. Static checks & dependencies — checks table with a "gates the release/deploy?" column (use gatesDeployedArtifact; flag anything that runs but doesn't gate the deployed artifact, and note where each check runs — PR/main/release/deploy-step); plus a short dependency line per unit (vuln counts by severity, major-behind count, notable advisories), noting whether any vuln scan actually gates. THEN an ARTIFACT EGRESS table (from release.artifactEgress + gating.egressIntegrity): every channel the build artifact ships through, its trigger and authorization control, flagging the weakest door and any path that bypasses the intended approval (e.g. a tag-triggered GitHub release publishing the same artifact a gated marketplace publish does). State the bypassRisk in one line. This is supply-chain authorization, distinct from "does CI catch bugs" — keep it separate from the gate row above.
@@ -1190,7 +1219,7 @@ Structure:
 6. Cross-boundary contract drift — per boundary: enforcement mode, score, concrete producer<->consumer hazards, the lowest-cost fix. (This is the seam a per-file review misses — give it prominence.)
 7. Data model — store inventory; schema evolution trajectory (active/stale) with hot tables (actively evolving) and cold tables (churn-stale); a DEPRECATED / DEAD ENTITIES list (the usage-driven set from deprecatedEntities — entities mapped in the model but with no live read/write/API usage, with their verdict + evidence). Call these out prominently: for EF/Prisma they keep appearing in recent migrations, so the trajectory view alone hides them — note how many and which are 'deprecated' vs 'forgotten'; the cross-store consistency surface (cross-store writes lacking an outbox/saga, cache invalidation gaps) — note this is a silent-breakage seam for human AND LLM editors; model readability (naming, nullability clarity, ER docs, schema-vs-code drift) for a human building a mental model. Skip the consistency subsection if single-store (say so).
 8. LLM-navigability — abstraction/greppability hazards, oversized editable files (from size metrics), entry-point rating, round-trip estimate, score.
-9. Bus factor & knowledge risk — active maintainers per unit, concentration, and the residual-risk crossing (concentration ÷ recoverability); orphaned areas; the cheapest interventions. Be explicit that the fix is usually tests/docs on concentrated areas, not redistributing commits.
+9. Bus factor & knowledge risk — active maintainers per unit, concentration, and the residual-risk crossing (concentration ÷ recoverability × consequence-of-loss). State the consequenceModel up front: who depends on this (personal/org/external), whether it is distributed and to what reach, and whether it is FORKABLE (license + reproducible build). Make the context explicit — a solo personal project with no consumers means bus factor 1 is the expected baseline, not a finding; a permissively-licensed forkable distributed artifact largely neutralizes it; a proprietary distributed one does not. Where the residual risk is continuity friction that is solo-by-nature or pure ecosystem identity non-transfer (notAuthorFault — e.g. a marketplace fork ships as a second listing users must migrate to), say so plainly as a context note, NOT as a knock against the maintainer. Then orphaned areas and the cheapest interventions (tests/docs on concentrated areas, or a continuity/handoff note — not redistributing commits).
 10. Duplication worth collapsing — grouped high/low severity with locations + named-helper extraction (skip if none).
 11. Critic-driven investigations — the dimensions the first pass missed, that the critic flagged and the review then WENT AND CHECKED (from "criticInvestigations"). For each: what was run, whether the problem was CONFIRMED, severity, evidence (masked — never print full secrets), and how it affected the grade. Lead with confirmed high-severity findings; they are often the highest-stakes items in the whole report (e.g. committed credentials that dependency scanning cannot see). Then "still NOT measured" — the dimensions deferred (probeWorthwhile=false or beyond the probe budget) + the coverage statement, so remaining gaps stay explicit.
 12. Prioritized action list — merge both grades' top recommendations AND any confirmed critic-investigation recommendations into one ordered, de-duplicated, highest-leverage-first list.
@@ -1199,6 +1228,7 @@ Skimmable: tables and tight bullets, no filler. This file is the deliverable.`,
   { label: 'write-report', phase: 'Report', model: M_JUDGE })
 
 return {
+  rubricVersion: meta.version,
   reportNote: report,
   profile: { stack: profile.stack, context: profile.context, units: profile.deployableUnits.map((u) => u.name), boundaries: profile.boundaries.length },
   mechanical: {
