@@ -34,6 +34,7 @@ export const meta = {
 //   focus         free text          — narrow the review to an area
 //   activeWindowMonths / recentWindowMonths / blameFileCap — bus-factor windows + git blame cap
 //   testTimeoutSec (120) / skipTestRun — local test-run timeout / never run tests locally (CI history only)
+const RUBRIC_VERSION = '1.1.0'  // mirror of meta.version; meta is parse-time metadata, not a runtime binding
 const ov = args && typeof args === 'object' ? args : {}
 const ACTIVE_MONTHS = ov.activeWindowMonths || 24
 const RECENT_MONTHS = ov.recentWindowMonths || 6
@@ -208,7 +209,7 @@ const profile = {
   }
 }
 const CTX = `PROJECT PROFILE (detected${ov.team || ov.deployContext ? ', caller overrides applied' : ''}):\n${JSON.stringify(profile, null, 2)}\n${RELEASE_MODEL ? `\nCALLER-DECLARED RELEASE/DEPLOY MODEL (authoritative — calibrate gating to THIS, not to a generic "protect main" assumption):\n${RELEASE_MODEL}\n` : ''}${ov.focus ? `\nCALLER FOCUS: ${ov.focus}\n` : ''}`
-log(`maintainability-review rubric v${meta.version}`)
+log(`maintainability-review rubric v${RUBRIC_VERSION}`)
 log(`Detected: ${profile.stack.language} | ${profile.deployableUnits.length} units, ${profile.boundaries.length} boundaries, ${profile.sourceRegions.length} regions | team=${profile.context.team}, deploy=${profile.context.deployContext}`)
 
 // =====================================================================
@@ -1211,7 +1212,7 @@ Compose from this data (do not invent; if something is empty, say so). Every gra
 ${reportInput}
 
 Structure:
-1. Title + date + a "rubric version: ${meta.version}" line (verbatim — this ties the review to the grading rubric that produced it) + one-paragraph "what this is" (a maintainability review for an LLM agent and a human; detected stack; the team/deploy context AND the release model the grades were calibrated on — state the branch/release flow in one line; note it is multi-unit if so).
+1. Title + date + a "rubric version: ${RUBRIC_VERSION}" line (verbatim — this ties the review to the grading rubric that produced it) + one-paragraph "what this is" (a maintainability review for an LLM agent and a human; detected stack; the team/deploy context AND the release model the grades were calibrated on — state the branch/release flow in one line; note it is multi-unit if so).
 2. Two-axis grades up top (use the RECONCILED grades): AI-maintainability and human-maintainability — letter, score, the factor-band table behind each, 2-line rationale. Explain the divergence.
 3. Mechanical facts — a compact "measured spine": release gate yes/no AND WHERE it sits (gateBeforeRelease + gateLocation, calibrated to the release model — e.g. "gated at main->release before test deploy"); separately note whether main itself is protected (and frame an unprotected integration-branch main as a hygiene note, not a release risk); type-check-passes-now; test reality per unit (capability vs coverage) AND test execution (currently green/red, with how it was determined — CI history vs local timeboxed vs unknown); dependency exposure (worst vuln severity + counts; flag any unpatched critical/high); % editable files over ceiling; bus factor. These are the load-bearing numbers; lead with them. If a suite is RED or a test result is UNKNOWN, say so plainly — do not let it read as green.
 4. Static checks & dependencies — checks table with a "gates the release/deploy?" column (use gatesDeployedArtifact; flag anything that runs but doesn't gate the deployed artifact, and note where each check runs — PR/main/release/deploy-step); plus a short dependency line per unit (vuln counts by severity, major-behind count, notable advisories), noting whether any vuln scan actually gates. THEN an ARTIFACT EGRESS table (from release.artifactEgress + gating.egressIntegrity): every channel the build artifact ships through, its trigger and authorization control, flagging the weakest door and any path that bypasses the intended approval (e.g. a tag-triggered GitHub release publishing the same artifact a gated marketplace publish does). State the bypassRisk in one line. This is supply-chain authorization, distinct from "does CI catch bugs" — keep it separate from the gate row above.
@@ -1228,7 +1229,7 @@ Skimmable: tables and tight bullets, no filler. This file is the deliverable.`,
   { label: 'write-report', phase: 'Report', model: M_JUDGE })
 
 return {
-  rubricVersion: meta.version,
+  rubricVersion: RUBRIC_VERSION,
   reportNote: report,
   profile: { stack: profile.stack, context: profile.context, units: profile.deployableUnits.map((u) => u.name), boundaries: profile.boundaries.length },
   mechanical: {
